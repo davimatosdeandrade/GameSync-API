@@ -7,7 +7,9 @@ app.use(express.json());
 app.use(cors());
 
 const productRoutes = require('./routes/productRoutes');
+const userRoutes = require('./routes/userRoutes');
 app.use(productRoutes);
+app.use(userRoutes);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {

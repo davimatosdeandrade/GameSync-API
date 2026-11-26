@@ -1,15 +1,11 @@
 const Sequelize = require('sequelize');
-const {
-    Product, Offer, Category, Media, Type,
-    Developer, Distributor, Language, Store,
-    Code, Highlight,
-} = require('../models');
+const { Product, Offer, Category, Media, Type, Developer, Distributor, Language, Store, Code, Highlight } = require('../models');
 
 async function getOffersByProductIds(productIds) {
     if (!productIds.length) return {};
 
     const offers = await Offer.findAll({
-        where: { dt_deletedAt: null, id_product: productIds },
+        where: { id_product: productIds, dt_deletedAt: null },
         attributes: [
             'id_offer',
             'id_product',
@@ -43,7 +39,7 @@ async function getOffersByProductIds(productIds) {
             id: data.id_offer,
             price: data.vl_price,
             stock: Number(data.stock),
-            store: { id: data.Store.id_store, name: data.Store.nm_name },
+            store: data.Store ? { id: data.Store.id_store, name: data.Store.nm_name } : null,
         });
         return acc;
     }, {});
@@ -86,20 +82,26 @@ const productController = {
                 ],
             });
 
+            if (!products.length) {
+                return res.status(200).json({ data: [] });
+            }
+
             const productIds = products.map(p => p.id_product);
             const offersByProduct = await getOffersByProductIds(productIds);
 
             const formatted = products.map(p => {
                 const data = p.toJSON();
+                const cover = data.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '9:16')[0];
+
                 return {
                     id: data.id_product,
                     name: data.nm_name,
-                    type: { id: data.Type.id_type, name: data.Type.nm_name },
-                    cover: data.Medias?.[0] ? {
-                        id: data.Medias[0].id_media,
-                        type: data.Medias[0].tp_type,
-                        aspect: data.Medias[0].tp_aspect,
-                        url: data.Medias[0].url,
+                    type: data.Type ? { id: data.Type.id_type, name: data.Type.nm_name } : null,
+                    cover: cover ? {
+                        id: cover.id_media,
+                        type: cover.tp_type,
+                        aspect: cover.tp_aspect,
+                        url: cover.url,
                     } : null,
                     categories: data.Categories?.map(c => ({
                         id: c.id_category,
@@ -135,10 +137,10 @@ const productController = {
                             },
                             {
                                 model: Media,
+                                as: 'Medias',
                                 required: false,
                                 where: { tp_type: 'cover', tp_aspect: '16:9', dt_deletedAt: null },
                                 attributes: ['id_media', 'tp_type', 'tp_aspect', 'url'],
-                                as: 'Medias',
                             },
                             {
                                 model: Category,
@@ -152,30 +154,39 @@ const productController = {
                 ],
             });
 
-            const allProductIds = highlights.flatMap(h => h.Products.map(p => p.id_product));
-            const offersByProduct = await getOffersByProductIds(allProductIds);
+            if (!highlights.length) {
+                return res.status(200).json({ data: [] });
+            }
+
+            const productIds = highlights.flatMap(h => h.Products.map(p => p.id_product));
+            const offersByProduct = await getOffersByProductIds(productIds);
 
             const formatted = highlights.map(h => {
                 const data = h.toJSON();
+
                 return {
                     id: data.id_highlight,
                     name: data.nm_name,
-                    products: data.Products?.map(p => ({
-                        id: p.id_product,
-                        name: p.nm_name,
-                        type: { id: p.Type.id_type, name: p.Type.nm_name },
-                        cover: p.Medias?.[0] ? {
-                            id: p.Medias[0].id_media,
-                            type: p.Medias[0].tp_type,
-                            aspect: p.Medias[0].tp_aspect,
-                            url: p.Medias[0].url,
-                        } : null,
-                        categories: data.Categories?.map(c => ({
-                            id: c.id_category,
-                            name: c.nm_name,
-                        })) ?? [],
-                        offers: offersByProduct[p.id_product] ?? [],
-                    })) ?? [],
+                    products: data.Products?.map(p => {
+                        const cover = p.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '16:9')[0];
+
+                        return {
+                            id: p.id_product,
+                            name: p.nm_name,
+                            type: p.Type ? { id: p.Type.id_type, name: p.Type.nm_name } : null,
+                            cover: cover ? {
+                                id: cover.id_media,
+                                type: cover.tp_type,
+                                aspect: cover.tp_aspect,
+                                url: cover.url,
+                            } : null,
+                            categories: p.Categories?.map(c => ({
+                                id: c.id_category,
+                                name: c.nm_name,
+                            })) ?? [],
+                            offers: offersByProduct[p.id_product] ?? [],
+                        };
+                    }) ?? [],
                 };
             });
 
@@ -213,13 +224,10 @@ const productController = {
                     },
                     {
                         model: Media,
-                        required: false,
-                        where: { dt_deletedAt: null, tp_type: ['screenshot', 'trailer', 'gameplay', 'cover'], },
-                        attributes: ['id_media', 'tp_type', 'tp_aspect', 'url'],
                         as: 'Medias',
-                        order: [
-                            [Sequelize.literal(`FIELD(tp_type, 'screenshot', 'trailer', 'gameplay', 'cover')`), 'ASC'],
-                        ],
+                        required: false,
+                        where: { tp_type: ['screenshot', 'trailer', 'gameplay', 'cover'], dt_deletedAt: null },
+                        attributes: ['id_media', 'tp_type', 'tp_aspect', 'url'],
                     },
                     {
                         model: Language,
@@ -233,6 +241,7 @@ const productController = {
                         required: false,
                         where: { dt_deletedAt: null },
                         attributes: ['id_category', 'nm_name'],
+                        through: { attributes: [] },
                     },
                 ],
             });
@@ -241,8 +250,11 @@ const productController = {
                 return res.status(404).json({ message: 'Product not found.' });
             }
 
-            const offersByProduct = await getOffersByProductIds([product.id_product]);
+            const productIds = [product.id_product];
+            const offersByProduct = await getOffersByProductIds(productIds);
+
             const data = product.toJSON();
+            const cover = data.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '16:9')[0];
 
             const formatted = {
                 id: data.id_product,
@@ -252,10 +264,16 @@ const productController = {
                 type: data.Type ? { id: data.Type.id_type, name: data.Type.nm_name } : null,
                 distributor: data.Distributor ? { id: data.Distributor.id_distributor, name: data.Distributor.nm_name } : null,
                 developer: data.Developer ? { id: data.Developer.id_developer, name: data.Developer.nm_name } : null,
+                cover: cover ? {
+                    id: cover.id_media,
+                    type: cover.tp_type,
+                    aspect: cover.tp_aspect,
+                    url: cover.url,
+                } : null,
                 medias: data.Medias?.map(m => ({
-                    id: m.id_media, 
-                    type: m.tp_type, 
-                    aspect: m.tp_aspect, 
+                    id: m.id_media,
+                    type: m.tp_type,
+                    aspect: m.tp_aspect,
                     url: m.url,
                 })) ?? [],
                 languages: data.Languages?.map(l => {
@@ -268,11 +286,10 @@ const productController = {
                         subtitles: pivot?.bt_subtitles ?? false,
                     };
                 }) ?? [],
-                categories: data.Categories?.map(c => ({ 
-                    id: c.id_category, 
-                    name: c.nm_name 
+                categories: data.Categories?.map(c => ({
+                    id: c.id_category,
+                    name: c.nm_name,
                 })) ?? [],
-
                 offers: offersByProduct[data.id_product] ?? [],
             };
 
@@ -284,123 +301,29 @@ const productController = {
 
     async getSimilarProducts(req, res, next) {
         try {
-            const id = req.params.id || req.query.id;
-            if (!id) {
-                return res.status(400).json({ message: 'Product ID is required.' });
-            }
+            const { id } = req.params;
 
-            const targetProduct = await Product.findOne({
+            const product = await Product.findOne({
                 where: { id_product: id, dt_deletedAt: null },
+                attributes: ['id_product', 'id_developer', 'id_distributor', 'id_type'],
                 include: [
                     {
                         model: Category,
-                        attributes: ['id_category', 'nm_name'],
-                        through: { attributes: [] },
-                        where: { dt_deletedAt: null },
                         required: false,
+                        where: { dt_deletedAt: null },
+                        attributes: ['id_category'],
+                        through: { attributes: [] },
                     },
                 ],
             });
 
-            if (!targetProduct) {
+            if (!product) {
                 return res.status(404).json({ message: 'Product not found.' });
             }
 
-            const categoryIds = targetProduct.Categories?.map(c => c.id_category) ?? [];
-            const candidateScores = new Map();
-
-            // 1. Prioriza produtos com categorias em comum
-            if (categoryIds.length > 0) {
-                const categoryMatches = await Product.findAll({
-                    attributes: ['id_product', 'id_developer', 'id_distributor', 'id_type'],
-                    where: {
-                        id_product: { [Sequelize.Op.ne]: targetProduct.id_product },
-                        dt_deletedAt: null,
-                    },
-                    include: [
-                        {
-                            model: Category,
-                            attributes: ['id_category'],
-                            through: { attributes: [] },
-                            where: {
-                                id_category: { [Sequelize.Op.in]: categoryIds },
-                                dt_deletedAt: null,
-                            },
-                            required: true,
-                        },
-                    ],
-                });
-
-                for (const prod of categoryMatches) {
-                    const sharedCount = prod.Categories?.length || 0;
-                    let score = sharedCount * 10;
-                    if (prod.id_developer === targetProduct.id_developer) score += 5;
-                    if (prod.id_distributor === targetProduct.id_distributor) score += 2;
-                    if (prod.id_type === targetProduct.id_type) score += 1;
-                    candidateScores.set(prod.id_product, score);
-                }
-            }
-
-            // 2. Considera tambem produtos do mesmo desenvolvedor
-            if (targetProduct.id_developer) {
-                const devMatches = await Product.findAll({
-                    attributes: ['id_product', 'id_developer', 'id_distributor', 'id_type'],
-                    where: {
-                        id_developer: targetProduct.id_developer,
-                        id_product: { [Sequelize.Op.ne]: targetProduct.id_product },
-                        dt_deletedAt: null,
-                    },
-                });
-
-                for (const prod of devMatches) {
-                    if (!candidateScores.has(prod.id_product)) {
-                        let score = 5;
-                        if (prod.id_distributor === targetProduct.id_distributor) score += 2;
-                        if (prod.id_type === targetProduct.id_type) score += 1;
-                        candidateScores.set(prod.id_product, score);
-                    }
-                }
-            }
-
-            // Ordena os similares pela pontuacao de afinidade (decrescente)
-            const sortedSimilarIds = Array.from(candidateScores.entries())
-                .sort((a, b) => b[1] - a[1])
-                .map(([prodId]) => prodId);
-
-            // Retorna entre 5 a 10 produtos (limite padrao maximo de 10)
-            const requestedLimit = req.query.limit ? parseInt(req.query.limit, 10) : 10;
-            const maxLimit = Math.min(Math.max(Number.isNaN(requestedLimit) ? 10 : requestedLimit, 5), 10);
-            let selectedIds = sortedSimilarIds.slice(0, maxLimit);
-
-            // 3. Se houver menos de 5 produtos parecidos, completa com outros produtos ativos ate atingir o minimo de 5
-            const MIN_PRODUCTS = 5;
-            if (selectedIds.length < MIN_PRODUCTS) {
-                const excludedIds = [targetProduct.id_product, ...selectedIds];
-                const fillerProducts = await Product.findAll({
-                    attributes: ['id_product'],
-                    where: {
-                        id_product: { [Sequelize.Op.notIn]: excludedIds },
-                        dt_deletedAt: null,
-                    },
-                    order: [
-                        [Sequelize.literal(`id_type = ${Number(targetProduct.id_type)}`), 'DESC'],
-                        ['dt_release', 'DESC'],
-                        ['id_product', 'ASC'],
-                    ],
-                    limit: MIN_PRODUCTS - selectedIds.length,
-                });
-
-                selectedIds = [...selectedIds, ...fillerProducts.map(p => p.id_product)];
-            }
-
-            if (!selectedIds.length) {
-                return res.status(200).json({ data: [] });
-            }
-
-            // 4. Busca os dados completos dos produtos selecionados
-            const products = await Product.findAll({
-                where: { id_product: selectedIds },
-                attributes: ['id_product', 'nm_name'],
+            const allProducts = await Product.findAll({
+                where: { id_product: { [Sequelize.Op.ne]: product.id_product }, dt_deletedAt: null },
+                attributes: ['id_product', 'nm_name', 'id_developer', 'id_distributor', 'id_type', 'dt_release'],
                 include: [
                     {
                         model: Type,
@@ -412,7 +335,7 @@ const productController = {
                         model: Media,
                         as: 'Medias',
                         required: false,
-                        where: { tp_type: 'cover', tp_aspect: '9:16', dt_deletedAt: null },
+                        where: { tp_type: 'cover', tp_aspect: '16:9', dt_deletedAt: null },
                         attributes: ['id_media', 'tp_type', 'tp_aspect', 'url'],
                     },
                     {
@@ -425,23 +348,46 @@ const productController = {
                 ],
             });
 
-            const offersByProduct = await getOffersByProductIds(selectedIds);
+            if (!allProducts.length) {
+                return res.status(200).json({ data: [] });
+            }
 
-            // Preserva a ordem de relevancia dos IDs selecionados
-            const productMap = new Map(products.map(p => [p.id_product, p]));
-            const orderedProducts = selectedIds.map(prodId => productMap.get(prodId)).filter(Boolean);
+            const categoryIds = product.Categories?.map(c => c.id_category) ?? [];
+            const limit = Math.min(Math.max(Number(req.query.limit) || 10, 5), 10);
 
-            const formatted = orderedProducts.map(p => {
+            const scored = allProducts
+                .map(p => {
+                    const sharedCategories = p.Categories?.filter(c => categoryIds.includes(c.id_category)).length ?? 0;
+                    const sameDeveloper = p.id_developer === product.id_developer;
+                    const sameDistributor = p.id_distributor === product.id_distributor;
+                    const sameType = p.id_type === product.id_type;
+                    const isSimilar = sharedCategories > 0 || sameDeveloper;
+                    const score = (sharedCategories * 10) + (sameDeveloper ? 5 : 0) + (sameDistributor ? 2 : 0) + (sameType ? 1 : 0);
+
+                    return { product: p, isSimilar, score };
+                })
+                .sort((a, b) => b.score - a.score || new Date(b.product.dt_release) - new Date(a.product.dt_release));
+
+            const similar = scored.filter(item => item.isSimilar).slice(0, limit);
+            const fallback = scored.filter(item => !item.isSimilar).slice(0, Math.max(5 - similar.length, 0));
+            const products = [...similar, ...fallback].map(item => item.product);
+
+            const productIds = products.map(p => p.id_product);
+            const offersByProduct = await getOffersByProductIds(productIds);
+
+            const formatted = products.map(p => {
                 const data = p.toJSON();
+                const cover = data.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '16:9')[0];
+
                 return {
                     id: data.id_product,
                     name: data.nm_name,
                     type: data.Type ? { id: data.Type.id_type, name: data.Type.nm_name } : null,
-                    cover: data.Medias?.[0] ? {
-                        id: data.Medias[0].id_media,
-                        type: data.Medias[0].tp_type,
-                        aspect: data.Medias[0].tp_aspect,
-                        url: data.Medias[0].url,
+                    cover: cover ? {
+                        id: cover.id_media,
+                        type: cover.tp_type,
+                        aspect: cover.tp_aspect,
+                        url: cover.url,
                     } : null,
                     categories: data.Categories?.map(c => ({
                         id: c.id_category,
@@ -455,7 +401,7 @@ const productController = {
         } catch (error) {
             next(error);
         }
-    }
+    },
 };
 
 module.exports = productController;
