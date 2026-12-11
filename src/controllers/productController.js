@@ -1,7 +1,7 @@
 const Sequelize = require('sequelize');
 const { Product, Offer, Category, Media, Type, Developer, Distributor, Language, Store, Code, Highlight } = require('../models');
 
-async function getOffersByProductIds(productIds) {
+async function getOffersByProductIds(productIds, { includeOutOfStock = false } = {}) {
     if (!productIds.length) return {};
 
     const offers = await Offer.findAll({
@@ -32,7 +32,7 @@ async function getOffersByProductIds(productIds) {
 
     return offers.reduce((acc, o) => {
         const data = o.toJSON();
-        if (Number(data.stock) <= 0) return acc;
+        if (!includeOutOfStock && Number(data.stock) <= 0) return acc;
 
         if (!acc[data.id_product]) acc[data.id_product] = [];
         acc[data.id_product].push({
@@ -45,19 +45,140 @@ async function getOffersByProductIds(productIds) {
     }, {});
 }
 
+function parseIdList(value) {
+    if (!value) return [];
+    return String(value)
+        .split(',')
+        .map(v => Number(v.trim()))
+        .filter(n => Number.isInteger(n) && n > 0);
+}
+
+function parseNumber(value) {
+    if (value === undefined || value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+}
+
+function parsePositiveInt(value) {
+    if (value === undefined || value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isInteger(num) && num >= 1 ? num : null;
+}
+
 const productController = {
+    async getCatalogFilters(req, res, next) {
+        try {
+            const [types, categories, stores, highlights, priceStats] = await Promise.all([
+                Type.findAll({
+                    where: { dt_deletedAt: null },
+                    attributes: ['id_type', 'nm_name'],
+                    order: [['nm_name', 'ASC']],
+                }),
+                Category.findAll({
+                    where: { dt_deletedAt: null },
+                    attributes: ['id_category', 'nm_name'],
+                    order: [['nm_name', 'ASC']],
+                }),
+                Store.findAll({
+                    where: { dt_deletedAt: null },
+                    attributes: ['id_store', 'nm_name'],
+                    order: [['nm_name', 'ASC']],
+                }),
+                Highlight.findAll({
+                    where: { dt_deletedAt: null },
+                    attributes: ['id_highlight', 'nm_name'],
+                    order: [['nm_name', 'ASC']],
+                }),
+                Offer.findOne({
+                    where: { dt_deletedAt: null },
+                    attributes: [
+                        [Sequelize.fn('MIN', Sequelize.col('vl_price')), 'min'],
+                        [Sequelize.fn('MAX', Sequelize.col('vl_price')), 'max'],
+                    ],
+                    raw: true,
+                }),
+            ]);
+
+            const formatted = {
+                types: types.map(t => ({
+                    id: t.id_type,
+                    name: t.nm_name,
+                })),
+                categories: categories.map(c => ({
+                    id: c.id_category,
+                    name: c.nm_name,
+                })),
+                stores: stores.map(s => ({
+                    id: s.id_store,
+                    name: s.nm_name,
+                })),
+                highlights: highlights.map(h => ({
+                    id: h.id_highlight,
+                    name: h.nm_name,
+                })),
+                priceRange: {
+                    min: priceStats?.min !== null && priceStats?.min !== undefined ? Number(priceStats.min) : 0,
+                    max: priceStats?.max !== null && priceStats?.max !== undefined ? Number(priceStats.max) : 0,
+                },
+            };
+
+            return res.status(200).json({ data: formatted });
+        } catch (error) {
+            next(error);
+        }
+    },
+
     async getCatalog(req, res, next) {
         try {
-            const { search } = req.query;
+            const { search, types, categories, stores, minPrice, maxPrice, inStock, sort, highlight } = req.query;
+
+            const typeIds = parseIdList(types);
+            const categoryIds = parseIdList(categories);
+            const storeIds = parseIdList(stores);
+            const minPriceValue = parseNumber(minPrice);
+            const maxPriceValue = parseNumber(maxPrice);
+            const onlyInStock = inStock === 'true';
+            const hasOfferFilter = storeIds.length > 0 || minPriceValue !== null || maxPriceValue !== null || onlyInStock;
 
             const where = { dt_deletedAt: null };
             if (search) {
                 where.nm_name = { [Sequelize.Op.like]: `%${search}%` };
             }
+            if (typeIds.length) {
+                where.id_type = { [Sequelize.Op.in]: typeIds };
+            }
+
+            if (highlight !== undefined && highlight !== '') {
+                const highlightId = parsePositiveInt(highlight);
+                if (!highlightId) {
+                    return res.status(200).json({ data: [] });
+                }
+
+                const highlightRecord = await Highlight.findOne({
+                    where: { id_highlight: highlightId, dt_deletedAt: null },
+                    attributes: ['id_highlight'],
+                    include: [
+                        {
+                            model: Product,
+                            required: false,
+                            where: { dt_deletedAt: null },
+                            attributes: ['id_product'],
+                            through: { attributes: [] },
+                        },
+                    ],
+                });
+
+                if (!highlightRecord || !highlightRecord.Products?.length) {
+                    return res.status(200).json({ data: [] });
+                }
+
+                const highlightProductIds = highlightRecord.Products.map(p => p.id_product);
+                where.id_product = { [Sequelize.Op.in]: highlightProductIds };
+            }
 
             const products = await Product.findAll({
                 where,
-                attributes: ['id_product', 'nm_name'],
+                attributes: ['id_product', 'nm_name', 'dt_release'],
                 include: [
                     {
                         model: Type,
@@ -87,10 +208,71 @@ const productController = {
             }
 
             const productIds = products.map(p => p.id_product);
-            const offersByProduct = await getOffersByProductIds(productIds);
+            const allOffersByProduct = await getOffersByProductIds(productIds, { includeOutOfStock: true });
 
-            const formatted = products.map(p => {
-                const data = p.toJSON();
+            const filtered = products
+                .map(p => {
+                    const data = p.toJSON();
+                    const allOffers = allOffersByProduct[data.id_product] ?? [];
+                    const availableOffers = allOffers.filter(o => o.stock > 0);
+                    return { data, allOffers, availableOffers };
+                })
+                .filter(({ data, allOffers, availableOffers }) => {
+                    if (categoryIds.length) {
+                        const hasCategory = data.Categories?.some(c => categoryIds.includes(c.id_category));
+                        if (!hasCategory) return false;
+                    }
+
+                    if (hasOfferFilter) {
+                        const offerPool = onlyInStock ? availableOffers : allOffers;
+                        const hasMatchingOffer = offerPool.some(o => {
+                            if (storeIds.length && !storeIds.includes(o.store?.id)) return false;
+                            const price = Number(o.price);
+                            if (minPriceValue !== null && price < minPriceValue) return false;
+                            if (maxPriceValue !== null && price > maxPriceValue) return false;
+                            return true;
+                        });
+                        if (!hasMatchingOffer) return false;
+                    }
+
+                    return true;
+                });
+
+            if (sort) {
+                const getPrices = ({ availableOffers, allOffers }) => {
+                    const source = availableOffers.length ? availableOffers : allOffers;
+                    return source.map(o => Number(o.price)).filter(Number.isFinite);
+                };
+
+                filtered.sort((a, b) => {
+                    switch (sort) {
+                        case 'name_asc':
+                            return a.data.nm_name.localeCompare(b.data.nm_name, 'pt-BR');
+                        case 'name_desc':
+                            return b.data.nm_name.localeCompare(a.data.nm_name, 'pt-BR');
+                        case 'price_asc': {
+                            const pricesA = getPrices(a);
+                            const pricesB = getPrices(b);
+                            const minA = pricesA.length ? Math.min(...pricesA) : Infinity;
+                            const minB = pricesB.length ? Math.min(...pricesB) : Infinity;
+                            return minA - minB;
+                        }
+                        case 'price_desc': {
+                            const pricesA = getPrices(a);
+                            const pricesB = getPrices(b);
+                            const maxA = pricesA.length ? Math.max(...pricesA) : -Infinity;
+                            const maxB = pricesB.length ? Math.max(...pricesB) : -Infinity;
+                            return maxB - maxA;
+                        }
+                        case 'release_desc':
+                            return new Date(b.data.dt_release) - new Date(a.data.dt_release);
+                        default:
+                            return 0;
+                    }
+                });
+            }
+
+            const formatted = filtered.map(({ data, availableOffers }) => {
                 const cover = data.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '9:16')[0];
 
                 return {
@@ -107,7 +289,7 @@ const productController = {
                         id: c.id_category,
                         name: c.nm_name,
                     })) ?? [],
-                    offers: offersByProduct[data.id_product] ?? [],
+                    offers: availableOffers,
                 };
             });
 
@@ -154,20 +336,28 @@ const productController = {
                 ],
             });
 
-            if (!highlights.length) {
+            const validHighlights = highlights
+                .map(h => {
+                    const data = h.toJSON();
+                    return {
+                        ...data,
+                        Products: (data.Products ?? []).slice(0, 7),
+                    };
+                })
+                .filter(h => h.Products.length >= 4);
+
+            if (!validHighlights.length) {
                 return res.status(200).json({ data: [] });
             }
 
-            const productIds = highlights.flatMap(h => h.Products.map(p => p.id_product));
+            const productIds = validHighlights.flatMap(h => h.Products.map(p => p.id_product));
             const offersByProduct = await getOffersByProductIds(productIds);
 
-            const formatted = highlights.map(h => {
-                const data = h.toJSON();
-
+            const formatted = validHighlights.map(data => {
                 return {
                     id: data.id_highlight,
                     name: data.nm_name,
-                    products: data.Products?.map(p => {
+                    products: data.Products.map(p => {
                         const cover = p.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '16:9')[0];
 
                         return {
@@ -186,7 +376,7 @@ const productController = {
                             })) ?? [],
                             offers: offersByProduct[p.id_product] ?? [],
                         };
-                    }) ?? [],
+                    }),
                 };
             });
 
@@ -255,6 +445,14 @@ const productController = {
 
             const data = product.toJSON();
             const cover = data.Medias?.filter(m => m.tp_type === 'cover' && m.tp_aspect === '16:9')[0];
+            const typePriority = { screenshot: 0, trailer: 1, gameplay: 2, cover: 3 };
+            const aspectPriority = { '16:9': 0, '9:16': 1 };
+            const medias = [...(data.Medias ?? [])].sort((a, b) => {
+                const typeDiff = (typePriority[a.tp_type] ?? 4) - (typePriority[b.tp_type] ?? 4);
+                if (typeDiff !== 0) return typeDiff;
+
+                return (aspectPriority[a.tp_aspect] ?? 2) - (aspectPriority[b.tp_aspect] ?? 2);
+            });
 
             const formatted = {
                 id: data.id_product,
@@ -270,12 +468,12 @@ const productController = {
                     aspect: cover.tp_aspect,
                     url: cover.url,
                 } : null,
-                medias: data.Medias?.map(m => ({
+                medias: medias.map(m => ({
                     id: m.id_media,
                     type: m.tp_type,
                     aspect: m.tp_aspect,
                     url: m.url,
-                })) ?? [],
+                })),
                 languages: data.Languages?.map(l => {
                     const pivot = l.tb_product_languages || l.ProductLanguage;
                     return {
@@ -353,7 +551,7 @@ const productController = {
             }
 
             const categoryIds = product.Categories?.map(c => c.id_category) ?? [];
-            const limit = Math.min(Math.max(Number(req.query.limit) || 10, 5), 10);
+            const limit = Math.min(Math.max(Number(req.query.limit) || 7, 4), 7);
 
             const scored = allProducts
                 .map(p => {
@@ -369,7 +567,7 @@ const productController = {
                 .sort((a, b) => b.score - a.score || new Date(b.product.dt_release) - new Date(a.product.dt_release));
 
             const similar = scored.filter(item => item.isSimilar).slice(0, limit);
-            const fallback = scored.filter(item => !item.isSimilar).slice(0, Math.max(5 - similar.length, 0));
+            const fallback = scored.filter(item => !item.isSimilar).slice(0, Math.max(4 - similar.length, 0));
             const products = [...similar, ...fallback].map(item => item.product);
 
             const productIds = products.map(p => p.id_product);
