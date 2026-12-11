@@ -8,8 +8,14 @@ app.use(cors());
 
 const productRoutes = require('./routes/productRoutes');
 const userRoutes = require('./routes/userRoutes');
+const cartRoutes = require('./routes/cartRoutes');
+const wishlistRoutes = require('./routes/wishlistRoutes');
+const stockAlertRoutes = require('./routes/stockAlertRoutes');
 app.use(productRoutes);
 app.use(userRoutes);
+app.use(cartRoutes);
+app.use(wishlistRoutes);
+app.use(stockAlertRoutes);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
