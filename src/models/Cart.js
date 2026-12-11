@@ -11,6 +11,10 @@ const Cart = db.define('Cart', {
         type: DataTypes.INTEGER,
         allowNull: false,
         unique: true
+    },
+    id_coupon: {
+        type: DataTypes.INTEGER,
+        allowNull: true
     }
 }, {
     tableName: 'tb_carts',

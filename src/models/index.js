@@ -22,6 +22,10 @@ const ProductHighlight = require('./ProductHighlight');
 const User = require('./User');
 const Cart = require('./Cart');
 const CartItem = require('./CartItem');
+const Wishlist = require('./Wishlist');
+const Coupon = require('./Coupon');
+const PasswordReset = require('./PasswordReset');
+const StockAlert = require('./StockAlert');
 
 Type.hasMany(Product, { foreignKey: 'id_type' });
 Distributor.hasMany(Product, { foreignKey: 'id_distributor' });
@@ -52,7 +56,7 @@ Offer.belongsTo(Product, { foreignKey: 'id_product' });
 Store.hasMany(Offer, { foreignKey: 'id_store' });
 Offer.belongsTo(Store, { foreignKey: 'id_store' });
 Offer.hasMany(Code, { foreignKey: 'id_offer' });
-Code.belongsTo(Offer, { foreignKey: 'id_offer'});
+Code.belongsTo(Offer, { foreignKey: 'id_offer' });
 Product.belongsToMany(Highlight, { through: ProductHighlight, foreignKey: 'id_product', otherKey: 'id_highlight' });
 Highlight.belongsToMany(Product, { through: ProductHighlight, foreignKey: 'id_highlight', otherKey: 'id_product' });
 User.hasOne(Cart, { foreignKey: 'id_user' });
@@ -61,6 +65,18 @@ Cart.hasMany(CartItem, { foreignKey: 'id_cart' });
 CartItem.belongsTo(Cart, { foreignKey: 'id_cart' });
 Offer.hasMany(CartItem, { foreignKey: 'id_offer' });
 CartItem.belongsTo(Offer, { foreignKey: 'id_offer' });
+User.hasMany(Wishlist, { foreignKey: 'id_user' });
+Wishlist.belongsTo(User, { foreignKey: 'id_user' });
+Product.hasMany(Wishlist, { foreignKey: 'id_product' });
+Wishlist.belongsTo(Product, { foreignKey: 'id_product' });
+Coupon.hasMany(Cart, { foreignKey: 'id_coupon' });
+Cart.belongsTo(Coupon, { foreignKey: 'id_coupon' });
+User.hasMany(PasswordReset, { foreignKey: 'id_user' });
+PasswordReset.belongsTo(User, { foreignKey: 'id_user' });
+User.hasMany(StockAlert, { foreignKey: 'id_user' });
+StockAlert.belongsTo(User, { foreignKey: 'id_user' });
+Product.hasMany(StockAlert, { foreignKey: 'id_product' });
+StockAlert.belongsTo(Product, { foreignKey: 'id_product' });
 
 module.exports = {
     Type,
@@ -86,5 +102,9 @@ module.exports = {
     ProductHighlight,
     User,
     Cart,
-    CartItem
+    CartItem,
+    Wishlist,
+    Coupon,
+    PasswordReset,
+    StockAlert,
 };
